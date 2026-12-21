@@ -46,6 +46,18 @@ class unordered_map{
         delete[] arr;
     }
 
+    void clear(){
+        for(int i = 0; i < bucket_size; ++i){
+            Node* node = arr[i];
+            while(node != nullptr){
+                Node* next = node->right;
+                delete node;
+                node = next;
+            }
+            arr[i] = nullptr;
+        }
+    }
+
     // hash function for integer
     int hashF(int key) const{
         return key%bucket_size;

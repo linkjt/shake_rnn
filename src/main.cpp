@@ -5,11 +5,10 @@
 #include "vector.h"
 #include <ti/screen.h>
 #include <sys/util.h>
-#include "model_weights.h"
+#include <fileioc.h>
 #include <keypadc.h>
 #include <cctype>
 #include <time.h>
-#include <sys/util.h>
 
 using Matrix = vector<vector<double>>;
 
@@ -59,23 +58,6 @@ private:
 
     vector<double> bh_;
     vector<double> by_;
-
-    //std::mt19937 rng_{std::random_device{}()};
-    
-    static vector<double> matrix_vector_product(
-        const Matrix& matrix,
-        const vector<double>& Vector
-    ) {
-        vector<double> result(matrix.size(), 0.0);
-
-        for (int row = 0; row < matrix.size(); ++row) {
-            for (int col = 0; col < Vector.size(); ++col) {
-                result[row] += matrix[row][col] * Vector[col];
-            }
-        }
-
-        return result;
-    }
 
     void update_hidden(
         int character_index,
@@ -135,7 +117,8 @@ public:
         int characters_to_generate,
         const unordered_map<char, int>& char_to_index,
         const vector<char>& index_to_char,
-        double temperature
+        double temperature,
+        void (*progress)(int, int)
     ) {
         if (index_to_char.size() != vocab_size_) {
             os_PutStrLine("Character list does not match vocab size.");
@@ -173,7 +156,7 @@ public:
             }
 
             const vector<double> probabilities = softmax(scaled_logits);
-            const double random_num = (double)random() / ((double)UINT32_MAX + 1.0);
+            const double random_num = (double)random() / ((double)RAND_MAX + 1.0);
             double cumulative_weight = 0.0;
             int next_index = 0;
             for (int i = 0; i < probabilities.size(); ++i) {
@@ -189,6 +172,9 @@ public:
             
             update_hidden(next_index, hidden);
             logits = get_logits(hidden);
+            if (progress != nullptr) {
+                progress(n + 1, characters_to_generate);
+            }
         }
 
         return;
@@ -197,13 +183,6 @@ public:
 
 
 
-auto load_matrix = [](vector<vector<double>>& mat, const double* src, int rows, int cols) {
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < cols; ++c) {
-            mat[r][c] = src[r * cols + c];
-        }
-    }
-};
 void pause_ticks(clock_t ticks) {
     clock_t start = clock();
     while ((clock() - start) < ticks) {
@@ -241,6 +220,175 @@ void appendNumber(char* text, int number) {
         text[position++] = reversed[i];
     }
     text[position] = '\0';
+}
+
+const char MODEL_TAG[] = "RNNWIEGHTS";
+const int MAX_MODEL_DIMENSION = 128;
+
+struct ModelName {
+    char value[10];
+};
+
+bool readModelMatrix(Matrix& matrix, int rows, int columns, uint8_t var) {
+    float row[MAX_MODEL_DIMENSION];
+    for (int row_index = 0; row_index < rows; ++row_index) {
+        if (ti_Read(row, sizeof(float), columns, var) != (size_t)columns) {
+            return false;
+        }
+        for (int column = 0; column < columns; ++column) {
+            matrix[row_index][column] = row[column];
+        }
+    }
+    return true;
+}
+
+bool loadModel(const char* name,
+               RNN& rnn,
+               vector<char>& vocab,
+               unordered_map<char, int>& char_to_index) {
+    uint8_t var = ti_Open(name, "r");
+    if (var == 0) {
+        return false;
+    }
+
+    char tag[sizeof(MODEL_TAG) - 1];
+    int vocab_size = 0;
+    int hidden_size = 0;
+    bool valid = ti_Read(tag, sizeof(char), sizeof(tag), var) == sizeof(tag);
+    for (int i = 0; valid && i < (int)sizeof(tag); ++i) {
+        valid = tag[i] == MODEL_TAG[i];
+    }
+    valid = valid && ti_Read(&vocab_size, sizeof(vocab_size), 1, var) == 1;
+    valid = valid && ti_Read(&hidden_size, sizeof(hidden_size), 1, var) == 1;
+    if (!valid || vocab_size <= 0 || hidden_size <= 0 ||
+        vocab_size > MAX_MODEL_DIMENSION || hidden_size > MAX_MODEL_DIMENSION) {
+        ti_Close(var);
+        return false;
+    }
+
+    const size_t matrix_values = (size_t)hidden_size * vocab_size +
+                                 (size_t)hidden_size * hidden_size +
+                                 (size_t)vocab_size * hidden_size;
+    const size_t vector_values = (size_t)hidden_size + vocab_size;
+    const size_t expected_size = sizeof(tag) + 2 * sizeof(int) +
+                                 (size_t)vocab_size +
+                                 sizeof(float) * (matrix_values + vector_values);
+    if (ti_GetSize(var) < expected_size) {
+        ti_Close(var);
+        return false;
+    }
+
+    char model_vocab[MAX_MODEL_DIMENSION];
+    valid = ti_Read(model_vocab, sizeof(char), vocab_size, var) == (size_t)vocab_size;
+    RNN loaded(vocab_size, hidden_size);
+    valid = valid && readModelMatrix(loaded.wxh(), hidden_size, vocab_size, var);
+    valid = valid && readModelMatrix(loaded.whh(), hidden_size, hidden_size, var);
+    valid = valid && readModelMatrix(loaded.why(), vocab_size, hidden_size, var);
+
+    float values[MAX_MODEL_DIMENSION];
+    if (valid) {
+        valid = ti_Read(values, sizeof(float), hidden_size, var) == (size_t)hidden_size;
+        for (int i = 0; valid && i < hidden_size; ++i) loaded.bh()[i] = values[i];
+    }
+    if (valid) {
+        valid = ti_Read(values, sizeof(float), vocab_size, var) == (size_t)vocab_size;
+        for (int i = 0; valid && i < vocab_size; ++i) loaded.by()[i] = values[i];
+    }
+    ti_Close(var);
+    if (!valid) {
+        return false;
+    }
+
+    vector<char> loaded_vocab;
+    for (int i = 0; i < vocab_size; ++i) loaded_vocab.push(model_vocab[i]);
+    rnn = std::move(loaded);
+    vocab = std::move(loaded_vocab);
+    char_to_index.clear();
+    for (int i = 0; i < vocab_size; ++i) {
+        char_to_index.insert(vocab[i], i);
+    }
+    return true;
+}
+
+void listModels(vector<ModelName>& models) {
+    void* search_position = NULL;
+    char* name;
+    while ((name = ti_Detect(&search_position, MODEL_TAG))) {
+        ModelName model = {};
+        int i = 0;
+        while (i < 9 && name[i] != '\0') {
+            model.value[i] = name[i];
+            ++i;
+        }
+        model.value[i] = '\0';
+        models.push(model);
+    }
+}
+
+int pickModel(const vector<ModelName>& models) {
+    const int count = models.size();
+    if (count == 0) {
+        os_ClrHome();
+        os_SetCursorPos(2, 0);
+        os_PutStrLine("No models found");
+        os_SetCursorPos(7, 0);
+        os_PutStrLine("CLEAR to return");
+        while (true) {
+            kb_Scan();
+            if (kb_IsDown(kb_KeyClear)) {
+                waitForKeyRelease(kb_KeyClear);
+                return -1;
+            }
+        }
+    }
+
+    int selected = 0;
+    while (true) {
+        os_ClrHome();
+        os_SetCursorPos(0, 0);
+        os_PutStrLine("SELECT MODEL");
+        int first = selected > 5 ? selected - 5 : 0;
+        for (int row = 0; row < 6 && first + row < count; ++row) {
+            os_SetCursorPos(row + 1, 0);
+            os_PutStrFull(first + row == selected ? "> " : "  ");
+            os_PutStrFull(models[first + row].value);
+        }
+        os_SetCursorPos(7, 0);
+        os_PutStrLine("UP/DN choose ENTER load");
+
+        kb_Scan();
+        while (!kb_IsDown(kb_KeyUp) && !kb_IsDown(kb_KeyDown) &&
+               !kb_IsDown(kb_KeyEnter) && !kb_IsDown(kb_KeyClear)) {
+            kb_Scan();
+        }
+        if (kb_IsDown(kb_KeyClear)) {
+            waitForKeyRelease(kb_KeyClear);
+            return -1;
+        }
+        if (kb_IsDown(kb_KeyUp)) {
+            selected = (selected + count - 1) % count;
+            waitForKeyRelease(kb_KeyUp);
+        } else if (kb_IsDown(kb_KeyDown)) {
+            selected = (selected + 1) % count;
+            waitForKeyRelease(kb_KeyDown);
+        } else {
+            waitForKeyRelease(kb_KeyEnter);
+            return selected;
+        }
+    }
+}
+
+void showGenerationProgress(int completed, int total) {
+    char count[12];
+    os_SetCursorPos(7, 0);
+    os_PutStrLine("                        ");
+    os_SetCursorPos(7, 0);
+    os_PutStrFull("Generating ");
+    appendNumber(count, completed);
+    os_PutStrFull(count);
+    os_PutStrFull("/");
+    appendNumber(count, total);
+    os_PutStrFull(count);
 }
 
 int buildChatLines(const vector<char>& history, char lines[MAX_CHAT_LINES][CHAT_COLS]) {
@@ -365,7 +513,9 @@ bool menuSelect(int& selected,
                 int& type_speed,
                 int& temperature_tenths,
                 RNN& rnn,
-                vector<char>& vocab
+                bool& model_loaded,
+                vector<char>& vocab,
+                unordered_map<char, int>& char_to_index,
                 vector<char>& history) {
     const char* options[] = {
         "Start Chat",
@@ -373,7 +523,7 @@ bool menuSelect(int& selected,
         "Typing Speed",
         "Temperature",
         "Clear Chat",
-        "Load Model"
+        "Load Model",
         "Exit"
     };
 
@@ -382,7 +532,7 @@ bool menuSelect(int& selected,
         os_SetCursorPos(0, 1);
         os_PutStrLine("SHAKE - MENU");
 
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 7; ++i) {
             os_SetCursorPos(i + 1, 1);
             os_PutStrFull(i == selected ? " > " : "   ");
             os_PutStrFull(options[i]);
@@ -417,10 +567,10 @@ bool menuSelect(int& selected,
         }
 
         if (kb_IsDown(kb_KeyUp)) {
-            selected = (selected + 5) % 6;
+            selected = (selected + 6) % 7;
             waitForKeyRelease(kb_KeyUp);
         } else if (kb_IsDown(kb_KeyDown)) {
-            selected = (selected + 1) % 6;
+            selected = (selected + 1) % 7;
             waitForKeyRelease(kb_KeyDown);
         } else if (kb_IsDown(kb_KeyClear)) {
             waitForKeyRelease(kb_KeyClear);
@@ -429,7 +579,21 @@ bool menuSelect(int& selected,
             waitForKeyRelease(kb_KeyEnter);
 
             if (selected == 0) {
-                return true;
+                if (model_loaded) {
+                    return true;
+                }
+                os_ClrHome();
+                os_SetCursorPos(2, 0);
+                os_PutStrLine("Load a model first");
+                os_SetCursorPos(7, 0);
+                os_PutStrLine("ENTER to continue");
+                while (true) {
+                    kb_Scan();
+                    if (kb_IsDown(kb_KeyEnter)) {
+                        waitForKeyRelease(kb_KeyEnter);
+                        break;
+                    }
+                }
             } else if (selected == 1) {
                 if (num_char == 10) num_char = 20;
                 else if (num_char == 20) num_char = 40;
@@ -447,71 +611,40 @@ bool menuSelect(int& selected,
             } else if (selected == 4) {
                 history = vector<char>();
             } else if (selected == 5) {
-                char *var_name;
-                void *vat_ptr = NULL;
-
-                while ((var_name = ti_Detect(&vat_ptr, "RNNWIEGHTS")))
-                {
-                    //Set up and dynamics of the app vars
-                    //Identifer RNNWIEGHTS(int for vocab size)(int for hidden size)(rest of the data can easily be read)
-                    uint8_t var = ti_Open(var_name, "r");
-                    int vocab_size = readParse<int>(sizeof(int), 1, var)[0];
-                    int hidden_size = readParse<int>(sizeof(int), 1, var)[0];
-                    char* vocab_list = readParse<char>(sizeof(char), vocab_size, var);
-                    float* wxh = readParse<float>(sizeof(float), (vocab_size*hidden_size), var);
-                    float* whh = readParse<float>(sizeof(float), (hidden_size*hidden_size), var);
-                    float* why = readParse<float>(sizeof(float), (vocab_size*hidden_size), var);
-                    float* bh = readParse<float>(sizeof(float), (hidden_size), var);
-                    float* by = readParse<float>(sizeof(float), (vocab_size), var);
-                    ti_Close(var);
-                    rnn = RNN(vocab_size, hidden_size);
-    
-                    load_matrix(rnn.wxh(), wxh, hidden_size, vocab_size);
-                    load_matrix(rnn.whh(), whh, hidden_size, hidden_size);
-                    load_matrix(rnn.why(), why, vocab_size, hidden_size);
-
-                    for (int i = 0; i < hidden_size; ++i) rnn.bh()[i] = bh[i];
-                    for (int i = 0; i < vocab_size; ++i) rnn.by()[i] = by[i];
-                    vocab = vocab(vocab.size());
-                    for (int i = 0; i < vocab_size; ++i) vocab.push(vocab_list[i]);
+                vector<ModelName> models;
+                listModels(models);
+                int choice = pickModel(models);
+                if (choice >= 0) {
+                    if (loadModel(models[choice].value, rnn, vocab, char_to_index)) {
+                        model_loaded = true;
+                        history = vector<char>();
+                    } else {
+                        os_ClrHome();
+                        os_SetCursorPos(2, 0);
+                        os_PutStrLine("Model could not load");
+                        os_SetCursorPos(7, 0);
+                        os_PutStrLine("ENTER to continue");
+                        while (true) {
+                            kb_Scan();
+                            if (kb_IsDown(kb_KeyEnter)) {
+                                waitForKeyRelease(kb_KeyEnter);
+                                break;
+                            }
+                        }
+                    }
                 }
-                //Model wieghts via app var. How to app var? build program to convert into app var format. Probe about how to work with them
-                //Idea 1. Special Character Identifiers,size,then numbers
-                //Idea 2. Diffrent App vars for diffrent parts of the modle? 
-            } else if (selected==6){
+            } else if (selected == 6) {
                 return false;
             }
         }
     }
 }
-template <typename T>
-T* readParse(size_t size, size_t count, uint8_t var){
-    T temp[count];
-    ti_Read(temp, size, count, var);
-    return temp;
-
-}
 int main(void){
     srandom((uint32_t)clock());
     vector<char> vocab;
-    
-    const int vocab_size = MODEL_VOCAB_SIZE;
-    int hidden_size = 64;
-    for (int i = 0; i < vocab_size; ++i) vocab.push(MODEL_VOCAB[i]);
-
     unordered_map<char, int> char_to_index;
-    for (int i = 0; i < vocab_size; ++i) {
-        char_to_index.insert(vocab[i], i);
-    }
-
-    RNN rnn = RNN(vocab_size, hidden_size);
-    
-    load_matrix(rnn.wxh(), MODEL_WXH, hidden_size, vocab_size);
-    load_matrix(rnn.whh(), MODEL_WHH, hidden_size, hidden_size);
-    load_matrix(rnn.why(), MODEL_WHY, vocab_size, hidden_size);
-
-    for (int i = 0; i < hidden_size; ++i) rnn.bh()[i] = MODEL_BH[i];
-    for (int i = 0; i < vocab_size; ++i) rnn.by()[i] = MODEL_BY[i];
+    RNN rnn(1, 1);
+    bool model_loaded = false;
 
     vector<char> seed;
     vector<char> output;
@@ -524,7 +657,8 @@ int main(void){
     char buf[20];
 
     while (true) {
-        if (!menuSelect(selected, num_char, type_speed, temperature_tenths, rnn, vocab, history)) {
+        if (!menuSelect(selected, num_char, type_speed, temperature_tenths,
+                rnn, model_loaded, vocab, char_to_index, history)) {
             break;
         }
 
@@ -574,18 +708,43 @@ int main(void){
                 seed.push(buf[i]);
             }
 
+            bool supported_seed = true;
+            for (int i = 0; i < seed.size(); ++i) {
+                if (!char_to_index.find(seed[i])) {
+                    supported_seed = false;
+                    break;
+                }
+            }
+            if (!supported_seed) {
+                os_ClrHome();
+                os_SetCursorPos(2, 0);
+                os_PutStrLine("Unsupported character");
+                os_SetCursorPos(7, 0);
+                os_PutStrLine("ENTER to continue");
+                while (true) {
+                    kb_Scan();
+                    if (kb_IsDown(kb_KeyEnter)) {
+                        waitForKeyRelease(kb_KeyEnter);
+                        break;
+                    }
+                }
+                continue;
+            }
+
             const char* you = "YOU: ";
             for (int i = 0; you[i] != '\0'; ++i) history.push(you[i]);
             for (int i = 0; i < seed.size(); ++i) history.push(seed[i]);
             history.push('\n');
 
             srandom((uint32_t)clock());
+            renderChat(history, 0);
             rnn.generate(seed,
                         output,
                         num_char,
                         char_to_index,
                         vocab,
-                        (double)temperature_tenths / 10.0);
+                        (double)temperature_tenths / 10.0,
+                        showGenerationProgress);
 
             const char* shake = "SHAKE: ";
             for (int i = 0; shake[i] != '\0'; ++i) history.push(shake[i]);
@@ -617,5 +776,4 @@ int main(void){
 
     os_ClrHome();
     return 0;
-    //For tormoorw: 1. Make the display nicer 2. Add user input 3. normalize user input 4. Display output in Cap letters.
 }

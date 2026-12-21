@@ -43,6 +43,7 @@ public:
         current = size;
         capacity = 1;
         while(capacity < current) capacity <<= 1;
+        arr = new T[capacity]();
     }
     ~vector(){
         delete[] arr;
