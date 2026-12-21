@@ -13,7 +13,7 @@
 
 using Matrix = vector<vector<double>>;
 
-// Numerically stable softmax.
+
 vector<double> softmax(vector<double>& logits) {
     if (logits.empty()) {
         return {};
@@ -122,7 +122,7 @@ public:
         }
     }
 
-    // Assign trained weights here once you have them.
+    
     Matrix& wxh() { return wxh_; }
     Matrix& whh() { return whh_; }
     Matrix& why() { return why_; }
@@ -371,6 +371,7 @@ bool menuSelect(int& selected,
         "Typing Speed",
         "Temperature",
         "Clear Chat",
+        "Load Model"
         "Exit"
     };
 
@@ -444,6 +445,10 @@ bool menuSelect(int& selected,
             } else if (selected == 4) {
                 history = vector<char>();
             } else if (selected == 5) {
+                //Model wieghts via app var. How to app var? build program to convert into app var format. Probe about how to work with them
+                //Idea 1. Special Character Identifiers,size,then numbers
+                //Idea 2. Diffrent App vars for diffrent parts of the modle? 
+            } else if (selected==6){
                 return false;
             }
         }
