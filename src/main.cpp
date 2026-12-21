@@ -211,7 +211,7 @@ void pause_ticks(clock_t ticks) {
     }
 }
 const int CHAT_ROWS = 7;
-const int CHAT_COLS = 38;
+const int CHAT_COLS = 24;
 const int MAX_CHAT_LINES = 32;
 
 void waitForKeyRelease(uint16_t key) {
@@ -364,6 +364,8 @@ bool menuSelect(int& selected,
                 int& num_char,
                 int& type_speed,
                 int& temperature_tenths,
+                RNN& rnn,
+                vector<char>& vocab
                 vector<char>& history) {
     const char* options[] = {
         "Start Chat",
@@ -445,6 +447,34 @@ bool menuSelect(int& selected,
             } else if (selected == 4) {
                 history = vector<char>();
             } else if (selected == 5) {
+                char *var_name;
+                void *vat_ptr = NULL;
+
+                while ((var_name = ti_Detect(&vat_ptr, "RNNWIEGHTS")))
+                {
+                    //Set up and dynamics of the app vars
+                    //Identifer RNNWIEGHTS(int for vocab size)(int for hidden size)(rest of the data can easily be read)
+                    uint8_t var = ti_Open(var_name, "r");
+                    int vocab_size = readParse<int>(sizeof(int), 1, var)[0];
+                    int hidden_size = readParse<int>(sizeof(int), 1, var)[0];
+                    char* vocab_list = readParse<char>(sizeof(char), vocab_size, var);
+                    float* wxh = readParse<float>(sizeof(float), (vocab_size*hidden_size), var);
+                    float* whh = readParse<float>(sizeof(float), (hidden_size*hidden_size), var);
+                    float* why = readParse<float>(sizeof(float), (vocab_size*hidden_size), var);
+                    float* bh = readParse<float>(sizeof(float), (hidden_size), var);
+                    float* by = readParse<float>(sizeof(float), (vocab_size), var);
+                    ti_Close(var);
+                    rnn = RNN(vocab_size, hidden_size);
+    
+                    load_matrix(rnn.wxh(), wxh, hidden_size, vocab_size);
+                    load_matrix(rnn.whh(), whh, hidden_size, hidden_size);
+                    load_matrix(rnn.why(), why, vocab_size, hidden_size);
+
+                    for (int i = 0; i < hidden_size; ++i) rnn.bh()[i] = bh[i];
+                    for (int i = 0; i < vocab_size; ++i) rnn.by()[i] = by[i];
+                    vocab = vocab(vocab.size());
+                    for (int i = 0; i < vocab_size; ++i) vocab.push(vocab_list[i]);
+                }
                 //Model wieghts via app var. How to app var? build program to convert into app var format. Probe about how to work with them
                 //Idea 1. Special Character Identifiers,size,then numbers
                 //Idea 2. Diffrent App vars for diffrent parts of the modle? 
@@ -454,7 +484,13 @@ bool menuSelect(int& selected,
         }
     }
 }
+template <typename T>
+T* readParse(size_t size, size_t count, uint8_t var){
+    T temp[count];
+    ti_Read(temp, size, count, var);
+    return temp;
 
+}
 int main(void){
     srandom((uint32_t)clock());
     vector<char> vocab;
@@ -488,7 +524,7 @@ int main(void){
     char buf[20];
 
     while (true) {
-        if (!menuSelect(selected, num_char, type_speed, temperature_tenths, history)) {
+        if (!menuSelect(selected, num_char, type_speed, temperature_tenths, rnn, vocab, history)) {
             break;
         }
 

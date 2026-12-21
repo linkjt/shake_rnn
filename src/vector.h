@@ -39,6 +39,11 @@ public:
         }
         
     }
+    vector(int size){
+        current = size;
+        capacity = 1;
+        while(capacity < current) capacity <<= 1;
+    }
     ~vector(){
         delete[] arr;
     }
