@@ -1,7 +1,9 @@
 obj/
 bin/
+.venv/
 src/gfx/*.c
 src/gfx/*.h
 src/gfx/*.8xv
 .DS_Store
 convimg.out
+model.json

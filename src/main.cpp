@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include "unordered_map.h"
 #include <utility>
 #include "vector.h"
@@ -111,6 +112,14 @@ public:
     vector<double>& bh() { return bh_; }
     vector<double>& by() { return by_; }
 
+    void clear(){
+        wxh_.clear();
+        whh_.clear();
+        why_.clear();
+        bh_.clear();
+        by_.clear();
+    }
+
     void generate(
         const vector<char>& seed,
         vector<char>& output,
@@ -156,7 +165,7 @@ public:
             }
 
             const vector<double> probabilities = softmax(scaled_logits);
-            const double random_num = (double)random() / ((double)RAND_MAX + 1.0);
+            const double random_num = (double)rand() / ((double)RAND_MAX + 1.0);
             double cumulative_weight = 0.0;
             int next_index = 0;
             for (int i = 0; i < probabilities.size(); ++i) {
@@ -222,7 +231,7 @@ void appendNumber(char* text, int number) {
     text[position] = '\0';
 }
 
-const char MODEL_TAG[] = "RNNWIEGHTS";
+const char MODEL_TAG[] = "RNNWEIGHTS";
 const int MAX_MODEL_DIMENSION = 128;
 
 struct ModelName {
@@ -252,31 +261,36 @@ bool loadModel(const char* name,
     }
 
     char tag[sizeof(MODEL_TAG) - 1];
-    int vocab_size = 0;
-    int hidden_size = 0;
+    std::uint32_t vocab_size_raw = 0;
+    std::uint32_t hidden_size_raw = 0;
     bool valid = ti_Read(tag, sizeof(char), sizeof(tag), var) == sizeof(tag);
     for (int i = 0; valid && i < (int)sizeof(tag); ++i) {
         valid = tag[i] == MODEL_TAG[i];
     }
-    valid = valid && ti_Read(&vocab_size, sizeof(vocab_size), 1, var) == 1;
-    valid = valid && ti_Read(&hidden_size, sizeof(hidden_size), 1, var) == 1;
-    if (!valid || vocab_size <= 0 || hidden_size <= 0 ||
-        vocab_size > MAX_MODEL_DIMENSION || hidden_size > MAX_MODEL_DIMENSION) {
+    valid = valid && ti_Read(&vocab_size_raw, sizeof(vocab_size_raw), 1, var) == 1;
+    valid = valid && ti_Read(&hidden_size_raw, sizeof(hidden_size_raw), 1, var) == 1;
+    if (!valid || vocab_size_raw == 0 || hidden_size_raw == 0 ||
+        vocab_size_raw > MAX_MODEL_DIMENSION || hidden_size_raw > MAX_MODEL_DIMENSION) {
         ti_Close(var);
         return false;
     }
+
+    const int vocab_size = static_cast<int>(vocab_size_raw);
+    const int hidden_size = static_cast<int>(hidden_size_raw);
 
     const size_t matrix_values = (size_t)hidden_size * vocab_size +
                                  (size_t)hidden_size * hidden_size +
                                  (size_t)vocab_size * hidden_size;
     const size_t vector_values = (size_t)hidden_size + vocab_size;
-    const size_t expected_size = sizeof(tag) + 2 * sizeof(int) +
+    const size_t expected_size = sizeof(tag) + 2 * sizeof(std::uint32_t) +
                                  (size_t)vocab_size +
                                  sizeof(float) * (matrix_values + vector_values);
     if (ti_GetSize(var) < expected_size) {
         ti_Close(var);
         return false;
     }
+    rnn.clear();
+    
 
     char model_vocab[MAX_MODEL_DIMENSION];
     valid = ti_Read(model_vocab, sizeof(char), vocab_size, var) == (size_t)vocab_size;
@@ -619,6 +633,7 @@ bool menuSelect(int& selected,
                         model_loaded = true;
                         history = vector<char>();
                     } else {
+                        model_loaded = false;
                         os_ClrHome();
                         os_SetCursorPos(2, 0);
                         os_PutStrLine("Model could not load");
@@ -777,3 +792,4 @@ int main(void){
     os_ClrHome();
     return 0;
 }
+//AI used: Menu formating, APP var headers and correcting ossies, figureing out issue with rand vs random

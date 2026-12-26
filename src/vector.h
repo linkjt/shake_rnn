@@ -48,15 +48,22 @@ public:
     ~vector(){
         delete[] arr;
     }
+    void clear(){
+        delete[] arr;
+        arr = nullptr;
+        capacity = 0;
+        current = 0;
+    }
     void push(T data){
         if (current == capacity){
-            T* temp = new T[2*capacity];
-            for(int i=0; i<capacity;i++){
+            int new_capacity = capacity == 0 ? 1 : 2 * capacity;
+            T* temp = new T[new_capacity];
+            for(int i=0; i<current;i++){
                 temp[i] =arr[i];
             }
             delete[] arr;
             arr = temp;
-            capacity*=2;
+            capacity = new_capacity;
         }
         arr[current] = data;
         current++;
@@ -117,11 +124,11 @@ public:
 
     
     T* begin() { return arr; }
-    T* end() { return arr + current; }
+    T* end() { return arr ? arr + current : arr; }
 
     
     const T* begin() const { return arr; }
-    const T* end() const { return arr + current; }
+    const T* end() const { return arr ? arr + current : arr; }
 
     T& operator[](int index) {
         return arr[index];
